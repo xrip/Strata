@@ -31,6 +31,17 @@ Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K an
 
 ## Last sync
 
+Upstream 0.2.23 (`8db8753d5`, engine 0.1.70), 2026-11-29, live; no conflicts. Almost all of it is Inkling-2 (DFlash 2 on every
+backend, RTX 50 / R9700 / Strix Halo / Intel Arc / M5 sets). On our path: the Turing series is on by default now (#7041, #7076;
+we already set `STRATA_SM75_PERF=1`); the 4-row CPU dots are on from 2 tokens per expert (#7075), but they exist only for AVX2 /
+AVX-512 and only for Q8_0 / Q4_K / IQ4_XS, and our experts (IQ3_XXS / IQ2_S gate-up, IQ4_NL / Q2_0 down) already take the AVX1
+multi-token kernels (`iq128_*`, the weights decoded once for all the tokens of a call): nothing to port. The GGUF stage-pool
+fix (34cf13848) is in. sm_75 SASS against 0.1.69: 3080 of 3086 kernels identical; the 6 others are `native_mmvq_il_pf_kernel`
+Q4_K / Q5_K / IQ4_XS instantiations with a new instruction order (no source change: `sm75_series.hpp`, which the file includes,
+changed only in host code). `mmvq_il_parity` OK bitwise (default and `--pf 0..6`); `--bench --pf 0`, 744 cases, new against the
+mean of two old runs around it: changed formats +0.4..+0.7 %, unchanged Q3_K / Q6_K +0.2..+0.4 % = noise. GDN `tc->tc PASS
+h=aea57e39`, the conversation suites pass.
+
 Upstream 0.2.22 (`c23477403`, engine 0.1.69), 2026-11-26, live; no conflicts. No speed gate: no CUDA kernel or decode change on our
 path (sm_75 SASS of the new binary against 0.1.67: 3086 of 3086 kernels identical). GDN `tc->tc PASS h=aea57e39`,
 `mmvq_il_parity` OK (GPU 0), the conversation suites pass. New opt-in `STRATA_SPLIT_LEND_RESERVE`
