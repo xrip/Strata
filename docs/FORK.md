@@ -31,6 +31,18 @@ Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K an
 
 ## Last sync
 
+Upstream 0.2.24 (`03bb4f48b`, engine 0.1.72), 2026-12-02, live; no conflicts. Most of it is the GUI, Hy4-Flash on CUDA (its own clean-room
+kernels) and Inkling-2 (`--kv auto` = FP8 on NVIDIA for Inkling only; we pass `--kv int8`). On our path: the vendored llama.cpp
+(`third_party/strata-llama`) is gone (the older-CPU `STRATA_ISA_FLOOR=avx` build and `third_party/strata-ggml` stay; the AVX1 expert
+kernels `iq_avx1` / `kq_avx1` / `q2_avx1` / `dot_avx` are unchanged); the clean-room rewrite replaced the AVX2 / AVX-512 / NEON tiers,
+`dequant.hpp`, `dp4a.hpp` and the YaRN math (now `rope_yarn_math.hpp`, same formulas). sm_75 SASS against 0.1.70: 3059 of 3086
+identical; changed: the rope kernels (10, YaRN rewrite), 8 `native_mmvq_il_pf_kernel` (no source change) and the peer-mode kernels (unused
+here). Exact check with the live config (YaRN 393K, int8 K/V, CPU share 0, swaps off, 71,792-token prompt): first logits byte-identical old
+/ new (sha `4f3a9c8fa6bef882`, the same as on 0.1.69), same answer. `mmvq_il_parity` OK bitwise (default and `--pf 0..6`); `--bench --pf 0`
+old / new = noise (+0.0..+0.8 %, unchanged formats alike). GDN `tc->tc PASS h=aea57e39`, the conversation suites and `expert_layout_test`
+pass. Not taken: the autonomous dual-GPU peer decode (#7310, sm_120 only; peer mode is 2.5x slower than the layer split here). Useful for
+tests: `--deterministic` (opt-in; same prompt, same tokens: misses on the GPU, no CPU prompt share, fixed draft windows).
+
 Upstream 0.2.23 (`8db8753d5`, engine 0.1.70), 2026-11-29, live; no conflicts. Almost all of it is Inkling-2 (DFlash 2 on every
 backend, RTX 50 / R9700 / Strix Halo / Intel Arc / M5 sets). On our path: the Turing series is on by default now (#7041, #7076;
 we already set `STRATA_SM75_PERF=1`); the 4-row CPU dots are on from 2 tokens per expert (#7075), but they exist only for AVX2 /
