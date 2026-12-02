@@ -70,4 +70,5 @@ equal. GDN `tc->tc PASS h=aea57e39`, `mmvq_il_parity` OK, the conversation suite
 The older-copies rule of the conversation cache (#3404, closed: no copy dropped by any rule in a 2 h multi-agent
 session); `STRATA_IQ4_W4A8` on sm_75 (#5498, went with upstream's MMQ path in 0.2.16); the fork's own disk tier (#1937,
 replaced by upstream's SSD tier); Volta's `STRATA_GR_V70` widened to sm_75 (bitwise, 0.5-1 % slower); `STRATA_DOWN_SUB8`;
-the Monitor's disk row. Settings measured and not used are in the README's table notes and in the tagged history.
+the Monitor's disk row; faster AVX1 CPU expert kernels (2026-12-02: the CPU experts are off the critical path here: with the
+`iq128` kernels off, 1.5-3x slower, 64K +0.9 %, 172K +0.2 %, ms per verify window +0.6 %, all inside the run-to-run spread). Settings measured and not used are in the README's table notes and in the tagged history.
