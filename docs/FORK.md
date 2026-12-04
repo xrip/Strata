@@ -31,6 +31,22 @@ Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K an
 
 ## Last sync
 
+Upstream 0.2.25 (`781d7d55a`, engine 0.1.73), 2026-12-04, live; no conflicts (merge `6d16224e4`, 744 commits). Most of it is a
+new model family (Ling-3.2-Air: its own engine under `engine/src/ling32`, off by default), Inkling-2 and Intel Arc (SYCL /
+Battlemage) work. On our path: one engine change, the CPU expert pool's stall fix (`af34ea030`, issue #35: a worker that
+sleeps through the prefetch no longer runs it; the pool used to abort the engine after 60 s). The pool is on our path (the CPU
+prompt share, `STRATA_NUMA_ARENA=1`); the fix also prints the thread table and every pool thread's stack when the pool stalls.
+`pool_tasks_test` passes here (414 bitwise comparisons, 192 of them in NUMA-split mode). Checks: sm_75 SASS against 0.1.72 -
+3092 of 3092 kernels identical; first logits byte-identical (sha `4f3a9c8fa6bef882`, the same since 0.1.69), same answer;
+`mmvq_il_parity` OK bitwise (default and `--pf 0..6`); GDN `tc->tc PASS h=aea57e39`; the conversation suites,
+`pool_tasks_test` and `expert_layout_test` pass; the server suite 2617 passed, 27 skipped. Speed gate `A N N A`: 64K 27.39 /
+28.28 s against 27.85 / 28.13 s, 172K 62.89 / 65.17 s against 64.32 / 64.61 s, decode 5612 / 5696 ms per 512 tokens against
+5670 / 5717 ms: equal (the expert arena landed 14-19 % in the slow memory channel across the starts). Nothing to port from the
+sm_70 / sm_75 / sm_80 work: the tensor-core prefill on Turing (`175d8a7ec`, `mma16816` as two `mma.sync m16n8k8`) and on Volta
+is Ling's kernels (KDA, absorbed MLA, exact integer weights) and uses the idiom our own GDN TC patch (#4876) already has;
+the new MLA latent attention kernel with its sm_80 tensor-core paths is for Ling and Hy4 (absorbed MLA), not for Flash-Next.
+The version change makes the engine refuse the saved conversations of the SSD tier once (the tier was empty at the deploy).
+
 Upstream 0.2.24 (`03bb4f48b`, engine 0.1.72), 2026-12-02, live; no conflicts. Most of it is the GUI, Hy4-Flash on CUDA (its own clean-room
 kernels) and Inkling-2 (`--kv auto` = FP8 on NVIDIA for Inkling only; we pass `--kv int8`). On our path: the vendored llama.cpp
 (`third_party/strata-llama`) is gone (the older-CPU `STRATA_ISA_FLOOR=avx` build and `third_party/strata-ggml` stay; the AVX1 expert
