@@ -12,7 +12,7 @@ the FP8 per-layer token table. The config and what each setting gave: the README
 
 | Patch | Upstream PR | What it does | Measured here |
 |---|---|---|---|
-| The SSD tier on a layer split, saved at QUIT | #6288 | upstream's SSD tier and its `--conversation-spill-persist` take one stage only; this writes a layer split's conversation as one session file per stage (`conv-N.session`, `conv-N.sK.session`; the index is `SPM2` with the file count, a one-stage entry keeps `SPM1`), and with the flag QUIT writes the current and every RAM-parked conversation to the tier (signals ignored until the save ends; the server waits up to 300 s) | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24) |
+| The SSD tier on a layer split, saved at QUIT | #6288 (closed by upstream's tracker housekeeping 2026-12-08, not rejected) | upstream's SSD tier and its `--conversation-spill-persist` take one stage only; this writes a layer split's conversation as one session file per stage (`conv-N.session`, `conv-N.sK.session`; the index is `SPM3` with the file count since 0.2.31, where upstream took `SPM2` for its loop key; a one-stage entry keeps `SPM1`), and with the flag QUIT writes the current and every RAM-parked conversation to the tier (signals ignored until the save ends; the server waits up to 300 s) | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24) |
 | `STRATA_GDN_TC=2` | #4876 | the prompt's DeltaNet recurrence on the tensor cores on sm_75 too (one 62,480 B plan, m16n8k16 as two m16n8k8, plain copies); `=1` leaves sm_75 as upstream has it. Upstream's rounding, not bitwise | recurrence 11.1 -> 5.1 ms a layer at 8K; prompt reads ~6 % faster (2026-11-01) |
 | 5-8 row windows on the interleaved kernels (sm_75) | #5137 | `kIlRows58_75` and the 5-8 column activation copy as two 4-column planes on sm_75; bitwise | IQ4_XS 2560x10240 at 5-6 columns -16..-22 % per kernel; in the engine within noise (5-8 column windows are ~0.6 ms of a 29 ms verify window) |
 
@@ -31,7 +31,29 @@ Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K an
 
 ## Last sync
 
-Upstream 0.2.25 (`781d7d55a`, engine 0.1.73), 2026-12-04, live; no conflicts (merge `6d16224e4`, 744 commits). Most of it is a
+Upstream 0.2.31 (`53f58154d`, engine 0.1.80), 2026-12-14, live; 1,314 commits (0.2.26-0.2.31), merge `e24776e5d`. Most of it is
+Qwen4 / q4_lite, Intel Arc (SYCL), RDNA2/3 and Strix Halo, sm_120 / sm_86 kernels and drafting work. Four conflicts, all in the
+patches' files: `gdn_tc.cuh` / `kernels.cu` (upstream's new 8-column GDN TC scan, `448007c99`, sits beside our sm_75 one-buffer
+plan; its new check "the binary has sm_80 code, else no TC scan at all" would have turned our sm_75 scan off, so it skips the sm_75
+plan), `generate.cpp` (the SSD tier stays on for a layer split, with upstream's new loop key) and `conversation_spill.hpp` (upstream
+took the index tag `SPM2` for its loop key, so a split entry's index is `SPM3` now). Checks: sm_75 SASS against 0.1.73 - 2692 of
+3092 kernels identical (the prompt expert, route and HC kernels changed); first logits byte-identical (sha `4f3a9c8fa6bef882`, the
+same since 0.1.69), same answer; `mmvq_il_parity` OK bitwise (default and `--pf 0..6`); GDN `tc->tc PASS h=aea57e39`; the
+conversation suites, `pool_tasks_test` (414 bitwise comparisons, 192 NUMA-split) and `expert_layout_test` pass; the server suite
+2820 passed, 27 skipped. Speed gate `A N C C N A` (C = N + the bitwise switches below): 64K 27.49 / 28.33 s (A) against 27.84 /
+28.28 s (N), 172K 63.61 / 65.43 against 64.59 / 65.10, decode 5686 / 5706 against 5621 / 5600 ms per 512 tokens: equal.
+Ported from the sm_70 / sm_75 / sm_80 / NUMA work, measured: upstream's opt-ins that are plain CUDA (no cp.async, no sm_80 MMA) were
+checked on sm_75 for bitwise output, then for speed. Bitwise and faster, now in the live config: `STRATA_GDN_NORM_WARP=1`,
+`STRATA_PF_FUSE_COMBINE_WRITE=1`, `STRATA_PF_FUSE_INJECT=1`, `STRATA_ROUTER_WIDE=1` (64K -1.5 %, 172K -1.4 %, decode the same; the
+README's settings table). Bitwise, no gain: `STRATA_RESIDENT_PLAN_FAST=1`, `STRATA_GR_DOWN_RPW=2`. Not bitwise: `STRATA_PF_SG_DOT=1`.
+Not taken: Volta's `STRATA_PF_WMMA` (FP16 activations, other answers), the Volta prompt-attention K/V union (`5c92a5cb7`; the Turing
+kernels already have their own two-blocks-an-SM plan), the 8-column GDN scan (cp.async and 86 KB of shared memory: sm_80+),
+`STRATA_NV8211=1` (upstream's review: sm_75 answers change, plain decode -1.2 %). No NUMA change for AVX-only CPUs (the new CPU
+work is AVX-512 and Q4S). Worth a separate test: a hand-tuned layer split instead of `auto` (upstream's community run on 3x RTX
+2080 Ti, Flash-Next IQ2_XS: +18.7 % at 30K; answers change with the split). The engine version change makes the SSD tier refuse
+its saved conversations once.
+
+Upstream 0.2.25 (`781d7d55a`, engine 0.1.73), 2026-12-04; no conflicts (merge `6d16224e4`, 744 commits). Most of it is a
 new model family (Ling-3.2-Air: its own engine under `engine/src/ling32`, off by default), Inkling-2 and Intel Arc (SYCL /
 Battlemage) work. On our path: one engine change, the CPU expert pool's stall fix (`af34ea030`, issue #35: a worker that
 sleeps through the prefetch no longer runs it; the pool used to abort the engine after 60 s). The pool is on our path (the CPU
