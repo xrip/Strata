@@ -2720,7 +2720,7 @@ struct GdnTcFusedQk {
 cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const float* beta, float* y, int64_t T,
                        cudaStream_t s, bool split = false, int np = 3, const GdnTcNorm* nm = nullptr, int tiles = 1,
                        float* hist=nullptr, const float* qkv=nullptr, const float* weights=nullptr, float* values=nullptr,
-                       const GdnTcFusedQk* fqk = nullptr, bool turing = true) {
+                       const GdnTcFusedQk* fqk = nullptr) {
     if (T <= 0) return cudaSuccess;
     // STRATA_GDN_TC_ANY_SMS=1 (opt-in, off by default): lifts the sms >= HV (48) guard for the split GDN TC scan
     // on <48-SM CUDA cards (e.g. RTX 3060/4060/5060), running the 48 blocks across waves while keeping the
@@ -2731,8 +2731,8 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
         return v != nullptr && std::atoi(v) != 0;
     }();
     int any_sms_dev = 0, sms_count = 0;
-    {   // sm_75 (Turing): the same scan with every m16n8k16 as two m16n8k8 and a single-buffered 50 KiB plan
-        // (gdn_tc_scan_sm75_kernel).  It is a NEW path and ships OFF: STRATA_GDN_TC75=0/unset returns the serial
+    {   // sm_75 (Turing): the same scan with every m16n8k16 as two m16n8k8, single-buffered: the one-buffer plan
+        // (gdn_tc_scan_kernel ONE, 62,480 B) or the 4-tile 50 KiB plan (gdn_tc_scan_sm75_kernel).  It ships OFF: STRATA_GDN_TC75=0/unset returns the serial
         // recurrence (this returns cudaErrorNotSupported and gdn_recurrence_impl falls through).  Selected on the raw
         // compute capability 7.5 only (a device pass built for sm_75), never through STRATA_EMULATE_CC, since the
         // sm_75 kernel body is compiled only for __CUDA_ARCH__ == 750.
@@ -2746,17 +2746,22 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
                               mj == 7 && mn == 5) ? 1 : -1;
                 if (raw75[dev] < 0) cudaGetLastError();
             }
-            static const bool tc75 = [] { const char* v = std::getenv("STRATA_GDN_TC75"); return v != nullptr && std::atoi(v) != 0; }();
-            // without STRATA_GDN_TC75, STRATA_GDN_TC=2 (turing) takes the one-buffer plan below; =1 keeps the kernels it had
-            if (raw75[dev] > 0 && (tc75 || !turing)) {
+            if (raw75[dev] > 0) {
+                static const bool tc75 = [] { const char* v = std::getenv("STRATA_GDN_TC75"); return v != nullptr && std::atoi(v) != 0; }();
                 if (!tc75) return cudaErrorNotSupported;
-                if (split || nm != nullptr) return cudaErrorNotSupported;   // the sm_75 kernel writes the FP32 output only
-                int smem = 0;
-                if (cudaDeviceGetAttribute(&smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess) {
+                if (split || nm != nullptr) return cudaErrorNotSupported;   // the sm_75 kernels write the FP32 output only
+                int smem = 0, sms = 0;
+                if (cudaDeviceGetAttribute(&smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess ||
+                    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess) {
                     cudaGetLastError();
                     return cudaErrorNotSupported;
                 }
-                if ((size_t) smem < kTcScanSmemSm75<4>) return cudaErrorNotSupported;
+                // A card with an SM for every value head takes the one-buffer plan (gdn_tc_scan_kernel ONE: a block a head,
+                // one wave; the same bits as the 4-tile kernel, 64K / 172K prompts 1.9 / 2.3 % faster on a CMP 50HX with
+                // 56 SMs); a smaller one the 4-tile kernel, whose HV x 4 blocks fill it in several waves.
+                const GdnProbe* pr75 = gdn_probe_get();
+                const bool one = (sms >= HV || (pr75 != nullptr && pr75->any_sms)) && (size_t) smem >= kTcScanSmemOne;
+                if (!one && (size_t) smem < kTcScanSmemSm75<4>) return cudaErrorNotSupported;
                 static int bin75_ok[64] = {};   // 0 = unchecked, 1 = ok, -1 = this binary has no sm_75 code
                 if (bin75_ok[dev] == 0) {
                     cudaFuncAttributes fa{};
@@ -2769,19 +2774,24 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
                 static bool attrs75[64] = {};
                 if (!attrs75[dev]) {
                     cudaFuncSetAttribute(gdn_tc_scan_sm75_kernel<3, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kTcScanSmemSm75<4>);
+                    cudaFuncSetAttribute(gdn_tc_scan_kernel<false, true, 3, 1, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kTcScanSmemOne);
                     cudaFuncSetAttribute(gdn_tc_prep_kernel<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kTcPrepSmem);
                     attrs75[dev] = true;
                 }
                 static bool logged75 = false;
                 if (!logged75) {
                     logged75 = true;
-                    std::fprintf(stderr, "prefill: GDN tensor-core scan sm_75 active (STRATA_GDN_TC75=1): %d blocks of %d threads, %zu B shared memory a block\n",
-                                 HV * 4, (GTC_CW8 / 4) * 32, kTcScanSmemSm75<4>);
+                    std::fprintf(stderr, "prefill: GDN tensor-core scan sm_75 active (STRATA_GDN_TC75=1, %s): %d blocks of %d threads, %zu B shared memory a block\n",
+                                 one ? "one-buffer plan" : "4 tiles", one ? HV : HV * 4, one ? GTC_CW * 32 : (GTC_CW8 / 4) * 32,
+                                 one ? kTcScanSmemOne : kTcScanSmemSm75<4>);
                 }
                 for (int64_t t0 = 0; t0 < T; t0 += GSB) {
                     const int nch = (int) ((std::min<int64_t>(GSB, T - t0) + GCH - 1) / GCH);
                     gdn_tc_prep_kernel<<<dim3((unsigned) nch, HK), 256, kTcPrepSmem, s>>>(h, gate, beta, sc75.ti, sc75.te, sc75.sc, sc75.kq, sc75.pi, t0, T);
-                    gdn_tc_scan_sm75_kernel<3, 4><<<HV * 4, (GTC_CW8 / 4) * 32, kTcScanSmemSm75<4>, s>>>(state, h, sc75.ti, sc75.te, sc75.sc, sc75.kq, sc75.pi, y, t0, nch, T);
+                    if (one)
+                        gdn_tc_scan_kernel<false, true, 3, 1, true><<<HV, GTC_CW * 32, kTcScanSmemOne, s>>>(state, h, sc75.ti, sc75.te, sc75.sc, sc75.kq, sc75.pi, y, t0, nch, T);
+                    else
+                        gdn_tc_scan_sm75_kernel<3, 4><<<HV * 4, (GTC_CW8 / 4) * 32, kTcScanSmemSm75<4>, s>>>(state, h, sc75.ti, sc75.te, sc75.sc, sc75.kq, sc75.pi, y, t0, nch, T);
                 }
                 return cudaSuccess;
             }
@@ -2789,14 +2799,10 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
             cudaGetLastError();
         }
     }
-    // sm_75: the one-buffer plan (kTcScanSmemOne); the split variants are not supported there.  turing = false (the
-    // dispatch with STRATA_GDN_TC=1) leaves sm_75 on the kernels it had
-    bool one = false;
     {
-        int major = 0, minor = 0, smem = 0;
+        int major = 0, smem = 0;
         if (cudaGetDevice(&any_sms_dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, any_sms_dev) != cudaSuccess ||
-            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, any_sms_dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&sms_count, cudaDevAttrMultiProcessorCount, any_sms_dev) != cudaSuccess ||
             cudaDeviceGetAttribute(&smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, any_sms_dev) != cudaSuccess) {
             cudaGetLastError();
@@ -2804,11 +2810,7 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
         }
         const GdnProbe* pr = gdn_probe_get();   // tests only: fewer SMs than value heads run the 48 blocks in several waves
         const bool any_sms = (split && any_sms_env) || (pr != nullptr && pr->any_sms);
-        one = strata::cc_major_of(major) == 7 && strata::cc_minor_of(minor) >= 5;
-        if (one) {
-            if (!turing || split || np != 3 || hist || (!any_sms && sms_count < HV) || (size_t) strata::smem_optin_of(smem) < kTcScanSmemOne)
-                return cudaErrorNotSupported;
-        } else if (strata::cc_major_of(major) < 8 || (!any_sms && sms_count < HV) ||
+        if (strata::cc_major_of(major) < 8 || (!any_sms && sms_count < HV) ||
             (size_t) strata::smem_optin_of(smem) < (split ? (nm ? kTcScanSmemSplitNorm : kTcScanSmemSplit) : kTcScanSmem<false>))
             return cudaErrorNotSupported;
     }
@@ -2816,7 +2818,7 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
     if (sc.ti == nullptr) return cudaErrorMemoryAllocation;
     int dev = -1;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return cudaErrorNotSupported; }
-    if (!one) {   // Check sm_80+ binary/PTX support BEFORE setting dynamic SMEM attributes (sm_75's one-buffer plan has no sm_80 code).
+    {   // Check sm_80+ binary/PTX support BEFORE setting dynamic SMEM attributes.
         static std::atomic<int> bin80_ok[64]{};   // 0 = unchecked, 1 = ok, -1 = binary lacks sm_80+ code
         int ok80 = bin80_ok[dev].load(std::memory_order_acquire);
         if (ok80 == 0) {
@@ -2829,8 +2831,8 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
         if (ok80 < 0) return cudaErrorNotSupported;
     }
     {   // once a device
-        static std::atomic<int> attrs[4][64]{};   // 0 = unchecked, 1 = ok, -1 = failed
-        const int ai = one ? 3 : (nm && split ? 2 : (split ? 1 : 0));
+        static std::atomic<int> attrs[3][64]{};   // 0 = unchecked, 1 = ok, -1 = failed
+        const int ai = nm && split ? 2 : (split ? 1 : 0);
         int st_attr = attrs[ai][dev].load(std::memory_order_acquire);
         if (st_attr == 0) {
             bool ok = true;
@@ -2846,9 +2848,7 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
                 cudaFuncSetAttribute(gdn_tc_scan_8c_kernel<4, 1>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
                 cudaFuncSetAttribute(gdn_tc_scan_8c_kernel<8, 1>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
             }
-            if (ai == 3) {
-                set_smem((const void*) gdn_tc_scan_kernel<false, true, 3, 1, true>, kTcScanSmemOne);
-            } else if (ai == 2) {
+            if (ai == 2) {
                 set_smem((const void*) gdn_tc_scan_kernel<true, true>, kTcScanSmemSplitNorm);
                 set_smem((const void*) gdn_tc_scan_kernel<true, true, 2>, kTcScanSmemSplitNorm);
                 set_smem((const void*) gdn_tc_scan_kernel<true, true, 1>, kTcScanSmemSplitNorm);
@@ -2891,9 +2891,7 @@ cudaError_t gdn_rec_tc(float* state, const float* h, const float* gate, const fl
             else if (np == 2) gdn_tc_prep_kernel<2><<<dim3((unsigned) nch, HK), 256, kTcPrepSmem, s>>>(h, gate, beta, sc.ti, sc.te, sc.sc, sc.kq, sc.pi, t0, T);
             else gdn_tc_prep_kernel<3><<<dim3((unsigned) nch, HK), 256, kTcPrepSmem, s>>>(h, gate, beta, sc.ti, sc.te, sc.sc, sc.kq, sc.pi, t0, T);
         }
-        if (one) {
-            gdn_tc_scan_kernel<false, true, 3, 1, true><<<HV, GTC_CW * 32, kTcScanSmemOne, s>>>(state, h, sc.ti, sc.te, sc.sc, sc.kq, sc.pi, y, t0, nch, T);
-        } else if (use_8c8) {   // 8 x HV blocks of 2 warps (64 threads, 2 blocks/SM in compact 44 KiB SMEM -> all 170 SMs busy in 1 wave)
+        if (use_8c8) {   // 8 x HV blocks of 2 warps (64 threads, 2 blocks/SM in compact 44 KiB SMEM -> all 170 SMs busy in 1 wave)
             gdn_tc_scan_8c_kernel<8, 1><<<HV * 8, (GTC_CW8 / 8) * 32, kTcScan8cSmem<8, 1>, s>>>(state, h, sc.ti, sc.te, sc.sc, sc.kq, sc.pi, y, t0, nch, T);
         } else if (use_8c4) {   // 4 x HV blocks of GTC_CW8 / 4 = 4 warps (128 threads, 8 cols/warp): 512 active TC pipes on 128 SMs
             if (np == 2) gdn_tc_scan_8c_kernel<4, 2><<<HV * 4, (GTC_CW8 / 4) * 32, kTcScan8cSmem<4, 2>, s>>>(state, h, sc.ti, sc.te, sc.sc, sc.kq, sc.pi, y, t0, nch, T);
@@ -6233,10 +6231,8 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
         static const bool chunked = [] { const char* v = std::getenv("STRATA_GDN_CHUNKED"); return v != nullptr && std::atoi(v) != 0; }();
         // STRATA_GDN_TC=1 (opt-in): the chunked recurrence with the scan on the tensor cores (gdn_tc.cuh) for prompt
         // chunks of kGdnTcMin+ tokens: within 1e-4 of the kernels below (gdn_rec_parity), 3.75x gdn_rec_kh_kernel on a
-        // CMP 170HX; a shorter chunk, a card it does not fit or a failed scratch allocation takes the kernels below.
-        // STRATA_GDN_TC=2 runs it on sm_75 too (the one-buffer plan; not qualified there, so =1 leaves sm_75 as it was)
-        static const int tc_mode = [] { const char* v = std::getenv("STRATA_GDN_TC"); return v != nullptr ? std::atoi(v) : 0; }();
-        static const bool tc = tc_mode != 0;
+        // CMP 170HX; a shorter chunk, a card it does not fit or a failed scratch allocation takes the kernels below
+        static const bool tc = [] { const char* v = std::getenv("STRATA_GDN_TC"); return v != nullptr && std::atoi(v) != 0; }();
         // A test's probe (gdn_probe.hpp) reads back the path that ran and may force one; without a probe this is the
         // dispatch it was.  A forced path that cannot run launches nothing (selected = none, reason says why).
         GdnProbe* pr = gdn_probe_get();
@@ -6276,7 +6272,7 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
         } else {
             if (tc && T >= kGdnTcMin) {
                 wanted = kGdnTc;
-                cudaError_t e = gdn_rec_tc(state, h, gate, beta, y, T, cs, false, 3, nullptr, 1, nullptr, nullptr, nullptr, nullptr, nullptr, tc_mode >= 2);
+                cudaError_t e = gdn_rec_tc(state, h, gate, beta, y, T, cs);
                 if (e == cudaSuccess) sel = kGdnTc;
                 else {   // the 99-KB cards (sm_86 / 89 / 120): the single-buffered v / T / P plan
                     if (pr) why = gdn_chunk_why(true, e, false);
