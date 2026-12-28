@@ -12,24 +12,44 @@ the FP8 per-layer token table. The config and what each setting gave: the README
 
 | Patch | Upstream PR | What it does | Measured here |
 |---|---|---|---|
-| The SSD tier on a layer split, saved at QUIT | #6288 (closed by upstream's tracker housekeeping 2026-12-08, not rejected) | upstream's SSD tier and its `--conversation-spill-persist` take one stage only; this writes a layer split's conversation as one session file per stage (`conv-N.session`, `conv-N.sK.session`; the index is `SPM3` with the file count since 0.2.31, where upstream took `SPM2` for its loop key; a one-stage entry keeps `SPM1`), and with the flag QUIT writes the current and every RAM-parked conversation to the tier (signals ignored until the save ends; the server waits up to 300 s) | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24) |
-| `STRATA_GDN_TC=2` | #4876 | the prompt's DeltaNet recurrence on the tensor cores on sm_75 too (one 62,480 B plan, m16n8k16 as two m16n8k8, plain copies); `=1` leaves sm_75 as upstream has it. Upstream's rounding, not bitwise | recurrence 11.1 -> 5.1 ms a layer at 8K; prompt reads ~6 % faster (2026-11-01) |
-| 5-8 row windows on the interleaved kernels (sm_75) | #5137 | `kIlRows58_75` and the 5-8 column activation copy as two 4-column planes on sm_75; bitwise | IQ4_XS 2560x10240 at 5-6 columns -16..-22 % per kernel; in the engine within noise (5-8 column windows are ~0.6 ms of a 29 ms verify window) |
+| The SSD tier on a layer split | #6288 (closed by upstream's tracker housekeeping 2026-12-08, not rejected) | upstream opens its SSD tier only for one stage; this writes a layer split's conversation as one session file per stage (`conv-N.session`, `conv-N.sK.session`, named from the entry's first file; the index is `SPM3` with the file count, where upstream took `SPM2` for its loop key; a one-stage entry keeps `SPM1`). With `--conversation-spill-persist` signals are ignored until QUIT; since 0.2.44 upstream's own idle and stop writes (bounded, 12 s) save the parked conversations, so the fork's QUIT save and the server's 300 s wait are gone | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24); live log to 2026-12-28: 184 conversations written, 86 read back (a 165,679-token one in 20.7 s, a 304,524-token one in 33.9 s) |
+| The one-buffer GDN plan behind `STRATA_GDN_TC75=1` | #4876 (closed 2026-12-22 in upstream's backlog cleanup; a fresh PR on 0.2.44 is branch `pr/gdn-tc75-one`) | upstream's own sm_75 tensor-core GDN scan (0.2.37+, `gdn_tc_scan_sm75_kernel`, 4 tiles a head) gets the fork's one-buffer plan (one 62,480 B block a value head, m16n8k16 as two m16n8k8, plain copies) on cards with an SM for every value head; others keep the 4-tile kernel. Until 0.2.44 this was the fork's own `STRATA_GDN_TC=2` | recurrence 11.1 -> 5.1 ms a layer at 8K; prompt reads ~6 % faster (2026-11-01). Against upstream's 4-tile kernel: the same bits (first logits, `gdn_harness h=aea57e39`), 64K read -2.6 %, 172K -2.0 % (2026-12-28, P U U P) |
+| 5-8 row windows on the interleaved kernels (sm_75) | #5137 | `kIlRows58_75` and the 5-8 column activation copy as two 4-column planes on sm_75; bitwise | IQ4_XS 2560x10240 at 5-6 columns -16..-22 % per kernel; decode -1.2 % against upstream 0.2.44 without it, 4 starts out of 4 (2026-12-28, N P P N; earlier within noise) |
 
 ## Syncing
 
 `git fetch upstream && git merge upstream/main` on `main` (the patches are small; conflicts so far were in the spill
 tier's files). Build from `engine/` (`-DSTRATA_ISA_FLOOR=avx -DCMAKE_CUDA_ARCHITECTURES=75`, GCC 14, CUDA 13.3). After
 every sync, on GPU 0 with Strata stopped:
-- `CUDA_VISIBLE_DEVICES=0 STRATA_GDN_TC=2 gdn_harness --T 5000 --chunk 2500 --cuts 37 --paths auto,pipe --ref-heads
-  0,17,47`: the `auto` line must show `tc->tc` and PASS (`h=aea57e39` so far); `tc->pipe` means the sm_75 scan is off;
-- `STRATA_SM75_PERF=1 mmvq_il_parity`: OK;
+- `CUDA_VISIBLE_DEVICES=0 STRATA_GDN_TC=1 STRATA_GDN_TC75=1 gdn_harness --T 5000 --chunk 2500 --cuts 37 --paths auto,pipe
+  --ref-heads 0,17,47` (the tool does not set the engine's `STRATA_GDN_TC=1` itself): the `auto` line must show `tc->tc` and
+  PASS (`h=aea57e39` so far); `tc->pipe` means the sm_75 scan is off; the engine's start line must say `one-buffer plan`;
+- `STRATA_SM75_PERF=1 mmvq_il_parity`: OK (since 0.2.44 IQ4_XS fails on upstream's own code too: its plain kernel now
+  multiplies `dw * (ls - 32)` in float, the interleaved one keeps the integer `sumi * (ls - 32)`; every other type must pass);
 - `conversation_spill_test`, `conversation_cache_test`.
 Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K and 172K cold reads, 6 x 512 tokens at
 ~8K; compare decode by ms per verify window). Skip it when nothing on our path changed. Every config keeps
-`"STRATA_GDN_TC": "2"`.
+`"STRATA_GDN_TC75": "1"` (before 0.2.44: `"STRATA_GDN_TC": "2"`).
 
 ## Last sync
+
+Upstream 0.2.44 (`464a7bde8`, engine 0.1.96), 2026-12-28, live; 1,672 commits (0.2.32-0.2.44), merge `027431dbf`. Most of it is
+new model families (Qwen4-35B-A3B on the main engine, NemoChonk, Muse-Glimmer, Hy4.1, DeepSeek-V4.1), AMD and Intel Arc work. Six
+conflicts, all in the patches' files: upstream wrote its own sm_75 GDN scan (`STRATA_GDN_TC75=1`, off by default), so the fork's plan
+now sits behind that switch (above); upstream rewrote the SSD tier (peer folders, progress callbacks, idle and stop writes), so the
+split patch was put on its new code and the fork's QUIT save dropped. Checks: CPU tests pass (`conversation_spill_test` 214,
+`conversation_cache_test` 15,102, `pool_tasks_test` 414 bitwise / 192 NUMA-split) except `arch_defaults_test` (2 AMD `STRATA_PF_FUSED`
+checks, upstream's); sm_75 SASS 2,866 of 3,386 kernels identical to 0.1.80. First logits of the 71,792-token prompt: **not** identical
+to 0.1.80 (`4f3a9c8f` -> `21c09748`; KL 0.0045, the same top token, the same 32-token answer; no default switch changed, so an
+upstream kernel change = the new reference, as at 0.2.0's KL 0.0057). `mmvq_il_parity`: only IQ4_XS fails (upstream's, above). Server
+suite: 3,496 passed; the 15 failures and one hang are upstream's tests (an image stub that is not a picture, a 15 s timing limit, two
+Monitor page checks, a test stub with `Lock` where the server has `RLock`). Speed gate A N N A: 64K 27.42 / 27.88 s against 27.59 /
+27.79 s, 172K 63.04 / 64.58 against 63.65 / 63.85, decode 5,814 / 5,703 against 5,465 / 5,580 ms per 512 tokens (decode -4.1 %, reads
+equal). Upstream's new sm_75 table (`STRATA_SM75_PERF`) takes only cards named RTX 20 / TITAN RTX / Quadro RTX / Tesla T, so a CMP
+50HX keeps its settings (the table has `STRATA_PA_V2T`, which changes answers). Bitwise on sm_75 but no gain: `STRATA_DQ_FAST=1` +
+`STRATA_Q8_V70=1` (64K +0.2 %, 172K +0.1 %, decode in noise), `STRATA_HMMA_GROUPED=1`; not bitwise: `STRATA_SELECT_SIMT=1`. The new
+sm_80 defaults (`HC_BF16TC`, `K256_CPASYNC`, `PF_GEMM_W8A8`, `PA_I8_TR`, `VHEAD_BITPLANE`) need sm_80 instructions or the RTX 30
+build. No NUMA change for AVX-only CPUs.
 
 Upstream 0.2.31 (`53f58154d`, engine 0.1.80), 2026-12-14, live; 1,314 commits (0.2.26-0.2.31), merge `e24776e5d`. Most of it is
 Qwen4 / q4_lite, Intel Arc (SYCL), RDNA2/3 and Strix Halo, sm_120 / sm_86 kernels and drafting work. Four conflicts, all in the
