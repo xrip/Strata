@@ -5,7 +5,7 @@ The history before 2026-11-24 (every sync, A/B and dropped patch since 2026-10-1
 before 2026-10-28, `fork-main-2026-10-28`.
 
 The box: 2x Xeon E5-2670 v2 (Ivy Bridge-EP, AVX only, 2 NUMA nodes), 80 GB DDR3-1866, 2x CMP 50HX (sm_75, 20 GB) on a
-layer split over PCIe 2.0 x16, a third CMP 50HX (10 GB, PCIe x1) for pictures; Swift 1.5 Qwen3.8-Flash-Next IQ3_S with
+layer split over PCIe 3.0 x16 (2.0 until 2026-12-30), a third CMP 50HX (10 GB, PCIe x1) for pictures; Swift 1.5 Qwen3.8-Flash-Next IQ3_S with
 the FP8 per-layer token table. The config and what each setting gave: the README's fork section.
 
 ## The patches
@@ -29,9 +29,40 @@ every sync, on GPU 0 with Strata stopped:
 - `conversation_spill_test`, `conversation_cache_test`.
 Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K and 172K cold reads, 6 x 512 tokens at
 ~8K; compare decode by ms per verify window). Skip it when nothing on our path changed. Every config keeps
-`"STRATA_GDN_TC75": "1"` (before 0.2.44: `"STRATA_GDN_TC": "2"`).
+`"STRATA_GDN_TC75": "1"` (before 0.2.44: `"STRATA_GDN_TC": "2"`) and, since 0.2.46, `"STRATA_SPLIT_BY_HELD": "0"`.
 
 ## Last sync
+
+Upstream 0.2.46 (`60ae5d102`, engine 0.1.98), 2026-12-30; 472 commits (0.2.45-0.2.46), merge `037ab04ce`. Most of it is Hy4.1-Flash,
+the desktop app, AMD, Metal, Intel Arc and sm_120 work. Four conflict blocks, all in the first patch's files: upstream now deletes an
+SSD entry only after a successful read and keeps an entry that RAM refused (`conversation_spill.hpp`, taken, for all of a split's stage
+files), and it opens the tier under a new condition (`generate.cpp`, taken without its one-stage limit). Checks: the CPU tests pass
+(`conversation_spill_test` 216, `conversation_cache_test` 15,102, `pool_tasks_test` 414 bitwise / 192 NUMA-split,
+`arch_defaults_test` too now); sm_75 SASS 3,352 of 4,047 kernels identical to 0.1.96; `mmvq_il_parity`: only IQ4_XS fails (upstream's,
+above); GDN `tc->tc PASS h=aea57e39`. First logits of the 71,792-token prompt (CPU share 0, swaps off, the same layer boundary):
+**not** identical to 0.1.96 (`21c09748` -> `ecce62c0`; KL 0.0054, the same top token, the 32-token answers differ in their last word),
+the same again on a second start; no default switch we found explains it, so an upstream kernel change is the likely cause and this is
+the new reference. The server suite was stopped at 21 % without a
+failure: the fork changes no server file.
+
+**One new default is slower here:** the automatic layer split now takes the boundary that holds the most experts
+(`strata generate: layer split auto (G2 experts-held)`), K=19 instead of K=25: 64K read 28.28 s, 172K 68.21 s, 5,960 ms per 512 tokens (one
+start), against 25.96 / 26.47 s, 61.14 / 61.58 s, 5,520 / 5,439 ms with `STRATA_SPLIT_BY_HELD=0`, which every config needs from now on.
+With it 0.1.98 is as fast as 0.1.96 (25.90 / 26.38 / 26.63 s, 60.77 / 61.83 / 62.14 s, 5,532 / 5,429 / 5,558 ms, the same day).
+0.2.46 also turns direct copies between the cards off under a Linux IOMMU, and `STRATA_P2P_HANDOFF=1` with them;
+`STRATA_PEER_NO_P2P=0` brings them back (not measured; this box has logged no DMAR fault since 2026-11-20).
+
+**PCIe 3.0.** Since 2026-12-30 the two x16 cards run at 8.0 GT/s (before: 5.0). Host to card 6.1-6.2 -> 10.4 GB/s, both cards at once
+12.2-12.3 -> 19.6 GB/s, card to card 5.3 -> 10.3 GB/s. Engine 0.1.96, the live settings, against the 0.2.44 gate's two runs of
+2026-12-28 on Gen2 (another build of the same version; the link speed must not be switched back, so there is no same-day A/B): 64K read
+-5.0 %, 172K -3.4 %, decode the same (means of 3 against 2 starts). Settings chosen on Gen2, tried again on Gen3 with 0.1.98: CPU share
+0 (64K 26.74 / 26.70 s, 172K 61.82 / 61.93 s, decode 5,468 / 5,472 ms), `STRATA_PCIE_AUTO_SPLIT=1` (26.46 s, 62.19 s, 5,507 ms) and
+`STRATA_PREFILL_LAYER_MAJOR=1` (26.40 s, 61.82 s, 5,411 ms; the prompt path's loan is the same as without it, so it may not be taken) are all
+within the start-to-start spread: nothing changed. Every number older than this was measured on Gen2.
+
+Could be adapted to sm_75: `STRATA_MTP_2TIER_VOCAB=1` (a smaller first pass of the draft head, on by default on sm_89 and sm_120, +2.4..+5.4 %
+decode there; changes drafts only, needs a multi-tier `draft_vocab.bin`) and `STRATA_SPEC_COST=1` (the draft length by its cost, on by
+default from sm_86) - neither tried here. Not usable: `STRATA_PF_PRUNE_L39` (one card, no MTP), `STRATA_HC_SOA128_SM75` (q4_lite only).
 
 Upstream 0.2.44 (`464a7bde8`, engine 0.1.96), 2026-12-28, live; 1,672 commits (0.2.32-0.2.44), merge `027431dbf`. Most of it is
 new model families (Qwen4-35B-A3B on the main engine, NemoChonk, Muse-Glimmer, Hy4.1, DeepSeek-V4.1), AMD and Intel Arc work. Six

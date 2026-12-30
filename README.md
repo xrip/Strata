@@ -10,7 +10,7 @@
 [xrip/Strata](https://github.com/xrip/Strata) is [Niko1221/Strata](https://github.com/Niko1221/Strata) with three patches
 (upstream's SSD tier of the conversation cache on a layer split, #6288; the one-buffer plan of the tensor-core GDN scan behind
 upstream's `STRATA_GDN_TC75=1` on sm_75, #4876; 5-8 row decode windows on the interleaved kernels, #5137) and the settings measured fastest on one box: 2x Xeon E5-2670 v2 (AVX only, 2 NUMA
-nodes), 80 GB DDR3-1866, 2x CMP 50HX (Turing sm_75, 20 GB) on a layer split over PCIe 2.0 x16, a third CMP 50HX
+nodes), 80 GB DDR3-1866, 2x CMP 50HX (Turing sm_75, 20 GB) on a layer split over PCIe 3.0 x16 (2.0 until 2026-12-30), a third CMP 50HX
 (10 GB, PCIe x1) for pictures. The model: [Swift 1.5 Qwen3.8-Flash-Next GSQ-RCO IQ3_S](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
 with an FP8 per-layer token table made from Qwen's FP8 checkpoint (`tools/ple_fp8_pack.py`) in place of the GGUF's
 IQ4_NL one. The rest of this README is upstream's; the patches, the build and the syncs are in [docs/FORK.md](docs/FORK.md).
@@ -26,8 +26,8 @@ and a 172K prompt read cold, then 6 x 512 tokens of decode at ~8K context; range
 | **Live config faster than stock** | **+56 %** (36 % less time) | **+90 %** (47 % less time) | **+14 %** | 13 % less |
 
 The longer the prompt, the bigger the gain: a 172K prompt that takes stock Strata 2 min 8 s is read here in 1 min 7 s.
-**Live now** (since 2026-12-28): upstream 0.2.44 (engine 0.1.96) with the patches and this config: 64K read 27.2-27.9 s,
-172K 62.8-64.3 s, ~11 ms per token at 8K (5.5 s per 512 tokens; the 0.2.44 gate; docs/FORK.md has it; every earlier one is in the tag `fork-main-2026-11-24`). Both arms of the table keep the same model and
+**Now** (2026-12-30): upstream 0.2.46 (engine 0.1.98) with the patches and this config, the cards on PCIe 3.0: 64K read 26.0-26.5 s,
+172K 61.1-61.6 s, ~11 ms per token at 8K (5.4-5.5 s per 512 tokens; docs/FORK.md has the gate and the gain from PCIe 3.0, 3-5 % on reads; the table is from PCIe 2.0; every earlier one is in the tag `fork-main-2026-11-24`). Both arms of the table keep the same model and
 capacity settings (393K context with YaRN, MTP drafts, int8 KV, the conversation cache, pictures on the third card); stock
 upstream ran `STRATA_GDN_TC=1`, which left sm_75 on the old scan (0.2.37+ has its own sm_75 scan behind `STRATA_GDN_TC75=1`, off by default). Decode of one config moves ~2 % from start to start
 here (where the expert memory lands in RAM).
@@ -45,7 +45,7 @@ The engine is built from `engine/` (`-DSTRATA_ISA_FLOOR=avx`, `-DCMAKE_CUDA_ARCH
         "STRATA_PF_GROUP_SCRATCH": "1", "STRATA_PF_HC_REGION": "1", "STRATA_KV_PREFETCH": "1",
         "STRATA_PREFILL_ROUTED_STREAM": "1", "STRATA_MTP_ROOM_MIN": "16384", "STRATA_PREFILL_RING": "256",
         "STRATA_GDN_NORM_WARP": "1", "STRATA_PF_FUSE_COMBINE_WRITE": "1", "STRATA_PF_FUSE_INJECT": "1",
-        "STRATA_ROUTER_WIDE": "1",
+        "STRATA_ROUTER_WIDE": "1", "STRATA_SPLIT_BY_HELD": "0",
         "CUDA_ENABLE_COREDUMP_ON_EXCEPTION": "1", "CUDA_ENABLE_LIGHTWEIGHT_COREDUMP": "1",
         "CUDA_ENABLE_CPU_COREDUMP_ON_EXCEPTION": "0", "CUDA_COREDUMP_FILE": "/mnt/hdd12tb/cuda-core/core_%t_%p.nvcudmp"},
 "args": ["--pack", ".../packs/swift-iq3_s", "--native", ".../Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
@@ -93,6 +93,7 @@ them together):
 | `STRATA_NUMA_ARENA=1` (since 0.2.20, upstream opt-in) | each expert's rows are placed on the NUMA node whose CPU workers read them (half on each socket), before the arena is pinned; 4 KB pages, ~3-5 s more at start | decode -4.4 % per 512 tokens against 0.2.20 without it, reads the same (2026-11-24, A N P M V V M P N A) |
 | `"sampling": {"presence_penalty": 1.5}` | a default for requests that set no penalty (Claude Code sends no sampling): the model card's 1.0 / 0.95 / 20 plus a presence penalty over the last 64 tokens. Long agent sessions (230K+ tokens of hex-byte comparisons) fell into a `= = =` thinking loop that ran to the client's max_tokens, and the client sent the loop back, so it repeated | replay of a real looping conversation (232,068 tokens, engine 0.1.69, 2026-11-27): from inside the loop 0 of 8 runs got out without it, 7 of 8 with it; just before the collapse 3 of 8 against 8 of 8 closed their thinking; from the clean prompt 0 loops in 30 runs either way, thinking about a third shorter with it. Answer quality not scored |
 | `STRATA_PCIE_AUTO_SPLIT=0` | keeps the CPU/PCIe miss share of a layer split at the probe's 0.17; 0.2.11 refines it from the CPU pool (0.25-0.30 here) | 0.2.11's rule: decode 84.4 -> 83.3 tok/s, -1.3 % (2026-11-05, Swift IQ3_S) |
+| `STRATA_SPLIT_BY_HELD=0` (since 0.2.46) | the automatic layer split weighs time per layer as before 0.2.45 (K=25 here), not only the number of experts held (K=19) | without it 64K read 28.28 s against 25.96-26.47 s, 172K 68.21 against 61.14-61.58 s, decode 5,960 against 5,439-5,520 ms per 512 tokens (2026-12-30, one start against two) |
 | `"gpu": [0, 1]`, `--layer-split auto` | the two x16 cards share the layers; the x1 card is left out (upstream's setup offers it as a helper) | a helper cache on the x1 card: decode 34-108 % slower (2026-10-18) |
 | `--max-context 393216`, `--rope-scaling yarn --rope-scale 1.5 --yarn-orig-ctx 262144` | a 393,216-token context: YaRN stretches the model's trained 262,144 positions 1.5x (setup writes the same for this length) | not measured here; upstream's run (RTX 5080, IQ3_S, YaRN factor 2): at 293K tokens the loss 2.22 -> 2.04 nats a token against no scaling (docs/DETAILS.md) |
 | conversation cache (`--conversation-cache-mib 10240`, `--conversation-cache-slots 16`, `--conversation-cache-min-tokens 32768`) + `--conversation-spill-dir` + `--conversation-spill-persist` (the first patch: upstream opens the SSD tier on one stage only) | parked agent conversations stay in RAM, then on the HDD, and survive a restart (since 0.2.44 upstream's own idle and stop writes put them there) | 165,558 tokens back after a restart in 8.4 s against a 66.1 s cold read, the same answers (2026-11-19); the same e2e PASSes on 0.2.17 (QUIT save 8.8 s, back in 3.0 / 3.5 / 9.8 s, 2026-11-20) and on 0.2.18 (kept 5.7 GiB, back in 2.7 / 3.2 / 8.4 s, 2026-11-22); earlier tier: 286,199 tokens from the HDD in 41.7 s, cold ~136 s |
