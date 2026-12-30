@@ -108,7 +108,7 @@ Cyrillic tokens, so the draft layer can guess almost nothing in Russian text. Ad
 "env": {..., "STRATA_MTP_2TIER_VOCAB": "1"}
 ```
 
-The first line lets it guess Russian words too; the second (since 0.2.45) keeps the shorter English and code list until a Cyrillic token
+The first line lets it guess Russian words too; the second (since 0.2.32) keeps the shorter English and code list until a Cyrillic token
 appears. The model still checks every guess. Upstream measured Russian 180.0 -> 227.6 tok/s with the Cyrillic file (RTX PRO 5000, IQ3_S,
 docs/DETAILS.md); on this box Russian text is not measured, and English and code gained 1.8 % with the file alone, within noise
 (2026-11-03). The cost: Chinese, Japanese and Korean text gets almost no guesses, and conversations saved on the SSD tier before the
