@@ -62,7 +62,8 @@ within the start-to-start spread: nothing changed. Every number older than this 
 
 Could be adapted to sm_75: `STRATA_MTP_2TIER_VOCAB=1` (a smaller first pass of the draft head, on by default on sm_89 and sm_120, +2.4..+5.4 %
 decode there; changes drafts only, needs a multi-tier `draft_vocab.bin`) and `STRATA_SPEC_COST=1` (the draft length by its cost, on by
-default from sm_86) - neither tried here. Not usable: `STRATA_PF_PRUNE_L39` (one card, no MTP), `STRATA_HC_SOA128_SM75` (q4_lite only).
+default from sm_86). The first is not tried here: 1-2 % at best is expected on English and code (the README's fork section says when it
+is worth a try, for Russian); the second gave +1 % on 0.2.3, within noise (2026-10-23). Not usable: `STRATA_PF_PRUNE_L39` (one card, no MTP), `STRATA_HC_SOA128_SM75` (q4_lite only).
 
 Upstream 0.2.44 (`464a7bde8`, engine 0.1.96), 2026-12-28, live; 1,672 commits (0.2.32-0.2.44), merge `027431dbf`. Most of it is
 new model families (Qwen4-35B-A3B on the main engine, NemoChonk, Muse-Glimmer, Hy4.1, DeepSeek-V4.1), AMD and Intel Arc work. Six

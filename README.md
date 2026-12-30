@@ -100,6 +100,20 @@ them together):
 | `--prompt-cache-spread`, `--prompt-cache 8` | after an agent edits its history, the read restarts near the edit | a 196K conversation reused 187,696 tokens, not a ~100 s re-read |
 | picture reader on CUDA 2 (`--vision`, the config's `"vision"`) | the x1 card reads pictures; layers on it were slower | a picture 2.8 s -> 0.18 s (2026-10-18) |
 
+**If you talk to the model in Russian and it answers in Russian**, try the Cyrillic draft vocabulary. The default file has almost no
+Cyrillic tokens, so the draft layer can guess almost nothing in Russian text. Add to the config:
+
+```json
+"args": [..., "--mtp-draft-vocab", ".../terminal/data/draft_vocab_cyrillic.bin"],
+"env": {..., "STRATA_MTP_2TIER_VOCAB": "1"}
+```
+
+The first line lets it guess Russian words too; the second (since 0.2.45) keeps the shorter English and code list until a Cyrillic token
+appears. The model still checks every guess. Upstream measured Russian 180.0 -> 227.6 tok/s with the Cyrillic file (RTX PRO 5000, IQ3_S,
+docs/DETAILS.md); on this box Russian text is not measured, and English and code gained 1.8 % with the file alone, within noise
+(2026-11-03). The cost: Chinese, Japanese and Korean text gets almost no guesses, and conversations saved on the SSD tier before the
+change are read again from the start.
+
 <h3 align="center">Run powerful AI on your own computer.</h3>
 <p align="center">Chat, code and work with images, locally.</p>
 
