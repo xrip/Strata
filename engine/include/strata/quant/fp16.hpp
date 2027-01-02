@@ -4,17 +4,14 @@
 // comes out as 0x7E00).  quant_parity checks both over every fp16 value and 4M random floats.
 #pragma once
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 namespace strata::quant {
 
-inline float f32_from_bits(uint32_t w) {
-    float f;
-    std::memcpy(&f, &w, sizeof f);
-    return f;
-}
+constexpr float f32_from_bits(uint32_t w) { return std::bit_cast<float>(w); }
 inline uint32_t f32_to_bits(float f) {
     uint32_t w;
     std::memcpy(&w, &f, sizeof w);
