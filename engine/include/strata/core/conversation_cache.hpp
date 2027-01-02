@@ -362,7 +362,6 @@ inline constexpr size_t conversation_cache_swap_block_bytes(int mib) {
     return (size_t) mib << 20;
 }
 
-#ifdef STRATA_Q4_LITE
 /// Two token streams agree on their first `same` tokens and then differ.  Is that before the end of the first turn after the leading
 /// system turns?  Then they are two conversations on one system prompt (two agents of one client, each with its own task).  The same
 /// conversation, a turn on or with a reply the client rendered anew, has that turn in common.  Known by Qwen's tokens (<|im_start|>,
@@ -378,7 +377,6 @@ inline bool conversation_differs_in_first_turn(const std::vector<int32_t>& ids, 
         }
     return true;
 }
-#endif
 
 /// The conversation `e` snapshots was continued by the request whose tokens are `ids` (checkpoint chain `checks`), but not by
 /// appending: a client (an agent harness) re-renders the reply the engine generated, so `e`'s live tokens agree with `ids` up to
@@ -386,7 +384,7 @@ inline bool conversation_differs_in_first_turn(const std::vector<int32_t>& ids, 
 /// request that follows `ids`.  Then `e` adds nothing the outgoing chain does not hold when
 ///  - the rewritten tail is a minority of `e` (at most a quarter of its live tokens: a conversation that only shares a system
 ///    prompt with `e` differs after that prompt and is kept), and
-///  - (q4_lite, #12649) `ids` is not another conversation that only shares a system prompt with `e`
+///  - (#12649) `ids` is not another conversation that only shares a system prompt with `e`
 ///    (conversation_differs_in_first_turn: beside a long system prompt the rest of `e` is a minority too), and
 ///  - the deepest checkpoint of `e` that `ids` extends exists and the chain holds it (or `ids` is it): every resume `e` could
 ///    give a request that follows `ids` is then given by the chain, as for a deepest checkpoint held (#342).
@@ -401,11 +399,7 @@ bool conversation_rewritten_tail_held(const E& e, const std::vector<int32_t>& id
     const size_t lim = std::min(n, ids.size());
     size_t l = 0;
     while (l < lim && e.live.ids[l] == ids[l]) ++l;
-#ifdef STRATA_Q4_LITE
     if (n - l > n / 4 || (l < lim && conversation_differs_in_first_turn(ids, l))) return false;
-#else
-    if (n - l > n / 4) return false;
-#endif
     const ConversationCheckpoint* p = nullptr;
     for (const auto& c : e.checkpoints) {
         if (c.ids.empty() || c.ids.size() > l || (p && c.ids.size() <= p->ids.size())) continue;

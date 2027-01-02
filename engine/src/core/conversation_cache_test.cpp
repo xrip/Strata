@@ -1850,7 +1850,6 @@ int main() {
         check(conversation_checkpoints_prefixing(checks, live, true).empty(),
               "#2518: an image prompt carries no checkpoints (its tokens do not match again)");
     }
-#ifdef STRATA_Q4_LITE
     {
         // Two agents whose prompts start with the same system turns (tools, then a long system prompt).  The end of the first turn is a
         // checkpoint both chains hold, and the part of its own is less than a quarter of each: neither is an old copy of the other.
@@ -1886,7 +1885,6 @@ int main() {
         check(cache.put(saved(a2, {root, own, a2.size() - 2})) && cache.superseded() == 1 && cache.size() == 2 &&
               cache.best(next(b, 301), {}, true).tokens == (int64_t) own, "agents: a conversation's own old copy still goes");
     }
-#endif
 #ifdef STRATA_Q4_LITE
     {
         // #12734: a side request's conversation is parked, but never costs a long conversation its place
