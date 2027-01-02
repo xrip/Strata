@@ -70,7 +70,8 @@ pages are not in one piece (`DMA Address chunks 2 != GPU Physical address chunks
 
 **The SSD's PCIe link: Gen3 x4 is possible.** The machine starts it at Gen2. A retrain needs the target speed on both ends *and* Perform
 Equalization in the port's Link Control 3; without that bit the link stays at Gen2. Direct reads 1.80 -> 2.53 GB/s, no PCIe error in a
-38.8 GB checksum, a 4 GiB write (2.98 GB/s) and two engine starts; the start takes 61 / 55 s against 60-67 s. It lasts until the next reboot.
+38.8 GB checksum, a 4 GiB write (2.98 GB/s) and two engine starts; the start takes 61 / 55 s against 60-67 s. A boot service on the box
+(`ssd-gen3`, not part of this repo) sets it after every start and goes back to Gen2 on a fault.
 
 Upstream 0.2.46 (`60ae5d102`, engine 0.1.98), 2026-12-30; 472 commits (0.2.45-0.2.46), merge `037ab04ce`. Most of it is Hy4.1-Flash,
 the desktop app, AMD, Metal, Intel Arc and sm_120 work. Four conflict blocks, all in the first patch's files: upstream now deletes an
