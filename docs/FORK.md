@@ -63,8 +63,14 @@ and 11 TB are free on that disk.
 
 **GPUDirect Storage: works on these cards, not used.** With a shim that registers the video memory, `nvidia-fs` read 51 GiB from the NVMe
 drive straight into GPUs 0 and 1 without an error, at most 1.79 GB/s (64 KiB a read, 32 threads); the usual way, drive to RAM to card, gives
-1.83 GB/s. The drive's PCIe link is the limit for both (it runs at Gen2 x4, the drive and the port support Gen3). All experts of this model
-are in RAM already, and RAM to card is ~10 GB/s. It could help only a model that does not fit in RAM.
+1.83 GB/s. That was the limit of the drive's PCIe link at Gen2 x4; at Gen3 x4 it is 1.97 against 2.42 GB/s. All experts of this model
+are in RAM already, and RAM to card is ~10 GB/s. Only 64 KiB buffers work: the NVIDIA driver maps each 64 KiB page of video memory for the
+drive in its own call (`rm_p2p_dma_map_pages`), the IOMMU hands the addresses out from the top down, and `nvidia-fs` refuses a buffer whose
+pages are not in one piece (`DMA Address chunks 2 != GPU Physical address chunks 1`, then an I/O error for that read; the drive is fine).
+
+**The SSD's PCIe link: Gen3 x4 is possible.** The machine starts it at Gen2. A retrain needs the target speed on both ends *and* Perform
+Equalization in the port's Link Control 3; without that bit the link stays at Gen2. Direct reads 1.80 -> 2.53 GB/s, no PCIe error in a
+38.8 GB checksum, a 4 GiB write (2.98 GB/s) and two engine starts; the start takes 61 / 55 s against 60-67 s. It lasts until the next reboot.
 
 Upstream 0.2.46 (`60ae5d102`, engine 0.1.98), 2026-12-30; 472 commits (0.2.45-0.2.46), merge `037ab04ce`. Most of it is Hy4.1-Flash,
 the desktop app, AMD, Metal, Intel Arc and sm_120 work. Four conflict blocks, all in the first patch's files: upstream now deletes an
