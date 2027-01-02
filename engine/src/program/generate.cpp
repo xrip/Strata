@@ -1763,7 +1763,7 @@ struct Options {
     /// start those of the current model and settings are adopted and indexed, the folders of other fingerprints are removed.  No time
     /// limit: an entry goes when the size cap needs room (least recently used first) or when a longer spill of the same conversation
     /// replaces it.  Off by default (a per-process folder, removed at the end).  A layer split's conversations are kept too (one
-    /// file per stage).
+    /// file with every stage).
     bool conversation_spill_persist = false;
     /// --conversation-spill-idle-s N (with --conversation-spill-persist): after N seconds without a request the live
     /// conversation and then the parked ones the SSD tier lacks are written (one per wait), so a restart finds them; a graceful
@@ -22147,8 +22147,7 @@ int main(int argc, char** argv) {
         // RAM tier evicts (its byte budget, its slot count, the RAM gate) or a captured one the RAM floor refuses is written as a
         // session file into this process's own folder under the data folder, instead of being dropped; a later request whose
         // prompt it serves best reads it back.  Only on pressure: a park that fits in RAM never touches the disk.  A layer split's
-        // conversation is one file per stage.  The file format, its identity and its read limits are the session SAVE / RESTORE's.
-        // --conversation-spill-persist: QUIT writes the current and every RAM-parked conversation there first.
+        // conversation is one file with every stage.  The file format, its identity and its read limits are the session SAVE / RESTORE's.
         strata::core::ConversationSpill spill;
         std::optional<strata::core::SessionFileIdentity> spill_id;
         strata::core::SpillCost spill_cost;   // only conversations whose re-read costs more than the disk round trip go there
@@ -33550,7 +33549,16 @@ int main(int argc, char** argv) {
                             strata::core::progress_beat();
                         };
                         bool ram_short = false;
-                        if (strata::core::conversation_session_read_limits(limits, active_ss(0), g, use_mtp ? &active_mtp().kv_state() : nullptr,
+                        // a layer split's later stages: each bounded by its own layers, as in the session RESTORE
+                        limits.max_stages = stages.size();
+                        limits.stage_limits.resize(stages.size());
+                        bool bounded = true;
+                        for (size_t k = 0; bounded && k < stages.size(); ++k)
+                            bounded = strata::core::conversation_stage_read_limits(
+                                limits.stage_limits[k], stages[k]->ss, g,
+                                draft_stage_kv(k, stages.size(), mtp_first, use_mtp, active_mtp().kv_state()),
+                                (uint64_t) o.max_context, why);
+                        if (bounded && strata::core::conversation_session_read_limits(limits, active_ss(0), g, use_mtp ? &active_mtp().kv_state() : nullptr,
                                 (uint64_t) o.max_context, (uint64_t) std::max(o.prompt_cache, 1), why) &&
                             spill.take_serial(sp.serial, *spill_id, limits, image, why, &ram_short)) {
 #if defined(STRATA_Q4_LITE)
