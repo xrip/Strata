@@ -100,7 +100,7 @@ struct QsaIndexerLayers {
     int64_t pooled_pages[kMax] = {};
 };
 
-#if defined(STRATA_Q4_LITE) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
 // A rejected suffix may have completed the prefix's first unfinished block.
 // Lengths count cells. The verifier uses relative positions with pos_base zero.
 // Return -1 for no repair, -2 for an invalid span.

@@ -1012,7 +1012,7 @@ void native_qsa_indexer_commit_groups(const float* raw, const float* gamma, floa
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
 
-#if defined(STRATA_Q4_LITE) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
 namespace {
 __global__ void restore_spare_kernel(QsaIndexerLayers layers, int row) {
     const int i = blockIdx.x;
