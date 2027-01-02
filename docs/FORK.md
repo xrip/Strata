@@ -1,6 +1,6 @@
 # xrip/Strata: upstream Strata for a box with 2x CMP 50HX
 
-`main` is upstream's head with three patches on top, one start-up fix for AVX-only CPUs, and this file and the README's fork section.
+`main` is upstream's head with three patches on top, one start-up fix for AVX-only CPUs, two of upstream's own fixes that it builds only for Qwen4, and this file and the README's fork section.
 The history before 2026-11-24 (every sync, A/B and dropped patch since 2026-10-10) is the tag `fork-main-2026-11-24`;
 before 2026-10-28, `fork-main-2026-10-28`.
 
@@ -16,6 +16,8 @@ the FP8 per-layer token table. The config and what each setting gave: the README
 | The one-buffer GDN plan behind `STRATA_GDN_TC75=1` | #4876 (closed 2026-12-22 in upstream's backlog cleanup; a fresh PR on 0.2.44 is branch `pr/gdn-tc75-one`) | upstream's own sm_75 tensor-core GDN scan (0.2.37+, `gdn_tc_scan_sm75_kernel`, 4 tiles a head) gets the fork's one-buffer plan (one 62,480 B block a value head, m16n8k16 as two m16n8k8, plain copies) on cards with an SM for every value head; others keep the 4-tile kernel. Until 0.2.44 this was the fork's own `STRATA_GDN_TC=2` | recurrence 11.1 -> 5.1 ms a layer at 8K; prompt reads ~6 % faster (2026-11-01). Against upstream's 4-tile kernel: the same bits (first logits, `gdn_harness h=aea57e39`), 64K read -2.6 %, 172K -2.0 % (2026-12-28, P U U P) |
 | 5-8 row windows on the interleaved kernels (sm_75) | #5137 | `kIlRows58_75` and the 5-8 column activation copy as two 4-column planes on sm_75; bitwise | IQ4_XS 2560x10240 at 5-6 columns -16..-22 % per kernel; decode -1.2 % against upstream 0.2.44 without it, 4 starts out of 4 (2026-12-28, N P P N; earlier within noise) |
 | The MXFP4 scale table is a compile-time constant | #12918 (another author's, open; issue #12986) | since 0.2.47 upstream builds this table at program start with AVX2 code, so every program died with SIGILL on an AVX-only CPU. Goes when upstream has its fix | `strata --version` and the CPU tests run again on the E5-2670 v2 (2027-01-02) |
+| A parked conversation survives another agent with the same long system prompt | #12649, in upstream for Qwen4 only | the cache took the other agent's conversation for a rewritten copy of this one and dropped it when the shared system prompt was more than three quarters of it. The `STRATA_Q4_LITE` fence is gone; this model has the same turn tokens | `conversation_cache_test` with upstream's case: 15,106 checks pass (2027-01-02) |
+| The index key after a rejected draft | #12533, in upstream for Qwen4 only | a rejected draft could leave its own key in the attention index's unfinished row; now the row is what a fresh read gives. The fence is gone. Answers can change | `qsa_append_groups_parity` on sm_75: 120 of 352 windows wrong without the repair, 0 with it; decode of 4 x 512 tokens at 72K 28.9 s with, 30.2 s without (M Q Q M, noise). The first answer is the same in all 4 starts; the later ones already differ between two starts of one build (2027-01-02) |
 
 ## Syncing
 
@@ -54,10 +56,10 @@ start each, `auto` split): 64K 25.42 against 26.14 s, 172K 61.3 against 63.4 s, 
 and `auto` moved from 25 to 23 (2026-12-30, 58 and 60 SMs: 64K 25.0-25.2 s, 172K 58.6-58.8 s) and then to 19 with them. 19 is slower here than 23 on every number (the README's settings table).
 
 **No new setting for this box:** of 125 new switches only `STRATA_WIN_LONG_CHUNK` (Windows) is not tied to another model family or card.
-Could be adapted to our build, all behind Qwen4's `STRATA_Q4_LITE` today: #12533 (after a rejected draft the attention index key is
-restored; changes answers), #12649 (another agent's parked conversation with the same long system prompt is not replaced), #12801 (a cache
-for side requests), #11822 / #11823 (the SSD tier keeps the older copy until the longer one is written, and checks the free space on every
-write).
+Behind Qwen4's `STRATA_Q4_LITE` and useful here: #12533 and #12649, both adapted (the table above). Not adapted: #12801 (a cache for side
+requests) works on one card only; #11822 / #11823 (the SSD tier keeps the older copy until the longer one is written, and checks the free
+space on every write) are ~1,100 lines against failures this box does not have: 190 writes in the live log since 2026-11-04, none failed,
+and 11 TB are free on that disk.
 
 **GPUDirect Storage: works on these cards, not used.** With a shim that registers the video memory, `nvidia-fs` read 51 GiB from the NVMe
 drive straight into GPUs 0 and 1 without an error, at most 1.79 GB/s (64 KiB a read, 32 threads); the usual way, drive to RAM to card, gives
