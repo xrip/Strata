@@ -1,6 +1,6 @@
 # xrip/Strata: upstream Strata for a box with 2x CMP 50HX
 
-`main` is upstream's head with three patches on top, one commit each, and this file and the README's fork section.
+`main` is upstream's head with three patches on top, one start-up fix for AVX-only CPUs, and this file and the README's fork section.
 The history before 2026-11-24 (every sync, A/B and dropped patch since 2026-10-10) is the tag `fork-main-2026-11-24`;
 before 2026-10-28, `fork-main-2026-10-28`.
 
@@ -12,9 +12,10 @@ the FP8 per-layer token table. The config and what each setting gave: the README
 
 | Patch | Upstream PR | What it does | Measured here |
 |---|---|---|---|
-| The SSD tier on a layer split | #6288 (closed by upstream's tracker housekeeping 2026-12-08, not rejected) | upstream opens its SSD tier only for one stage; this writes a layer split's conversation as one session file per stage (`conv-N.session`, `conv-N.sK.session`, named from the entry's first file; the index is `SPM3` with the file count, where upstream took `SPM2` for its loop key; a one-stage entry keeps `SPM1`). With `--conversation-spill-persist` signals are ignored until QUIT; since 0.2.44 upstream's own idle and stop writes (bounded, 12 s) save the parked conversations, so the fork's QUIT save and the server's 300 s wait are gone | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24); live log to 2026-12-28: 184 conversations written, 86 read back (a 165,679-token one in 20.7 s, a 304,524-token one in 33.9 s) |
+| The SSD tier on a layer split | #6288 (closed by upstream's tracker housekeeping 2026-12-08, not rejected) | upstream opens its SSD tier only for one stage; this opens it for a layer split too. Since 0.2.49 the file is upstream's (session format v3, one file with every stage); the patch only lifts the one-stage limits in `generate.cpp` and passes the later stages' read limits. With `--conversation-spill-persist` signals are ignored until QUIT; since 0.2.44 upstream's own idle and stop writes (bounded, 12 s) save the parked conversations, so the fork's QUIT save and the server's 300 s wait are gone | 3 conversations (42K / 42K / 166K) saved at SIGTERM in 9.2 s (5.7 GiB), back after a restart in 2.7 / 3.1 / 8.9 s against 20.4 / 20.8 / 64.7 s cold, the same answers (2026-11-24); live log to 2026-12-28: 184 conversations written, 86 read back (a 165,679-token one in 20.7 s, a 304,524-token one in 33.9 s) |
 | The one-buffer GDN plan behind `STRATA_GDN_TC75=1` | #4876 (closed 2026-12-22 in upstream's backlog cleanup; a fresh PR on 0.2.44 is branch `pr/gdn-tc75-one`) | upstream's own sm_75 tensor-core GDN scan (0.2.37+, `gdn_tc_scan_sm75_kernel`, 4 tiles a head) gets the fork's one-buffer plan (one 62,480 B block a value head, m16n8k16 as two m16n8k8, plain copies) on cards with an SM for every value head; others keep the 4-tile kernel. Until 0.2.44 this was the fork's own `STRATA_GDN_TC=2` | recurrence 11.1 -> 5.1 ms a layer at 8K; prompt reads ~6 % faster (2026-11-01). Against upstream's 4-tile kernel: the same bits (first logits, `gdn_harness h=aea57e39`), 64K read -2.6 %, 172K -2.0 % (2026-12-28, P U U P) |
 | 5-8 row windows on the interleaved kernels (sm_75) | #5137 | `kIlRows58_75` and the 5-8 column activation copy as two 4-column planes on sm_75; bitwise | IQ4_XS 2560x10240 at 5-6 columns -16..-22 % per kernel; decode -1.2 % against upstream 0.2.44 without it, 4 starts out of 4 (2026-12-28, N P P N; earlier within noise) |
+| The MXFP4 scale table is a compile-time constant | #12918 (another author's, open; issue #12986) | since 0.2.47 upstream builds this table at program start with AVX2 code, so every program died with SIGILL on an AVX-only CPU. Goes when upstream has its fix | `strata --version` and the CPU tests run again on the E5-2670 v2 (2027-01-02) |
 
 ## Syncing
 
@@ -33,6 +34,36 @@ Then the speed gate when our path changed: `~/opt-avx1/chunk.sh A N N A` (64K an
 
 ## Last sync
 
+Upstream 0.2.49 (`3a78c82f1`, engine 0.1.101), 2027-01-02; 704 commits (0.2.47-0.2.49), merge `b0a67dc89`. Most of it is Qwen4 (its own
+build), DeepSeek-V4.1, NemoChonk, the desktop app and AVX-VNNI / AVX-512 CPU kernels. Two conflict blocks in `generate.cpp` and one in
+`native_mmvq.cu` (upstream took the name `kIlRows58_75` for its Qwen4 table). Two things broke at run time, not in the merge:
+- every program died with SIGILL on this AVX-only CPU, before `main`: the MXFP4 table above (`908324cd8`);
+- a layer split's conversation did not read back from the SSD tier: upstream now writes every stage into one session file (format v3), and
+  the fork wrote one file per stage. The fork's format is gone (`75b2dd4da`), and with it every change of the fork in `conversation_spill.hpp`.
+
+Checks: the CPU tests pass (`conversation_spill_test` 206, `conversation_cache_test` 15,102, `pool_tasks_test` 414 bitwise / 192 NUMA-split);
+sm_75 SASS 4,209 of 4,218 kernels identical to 0.1.98, the other 9 are Q4_K / Q5_K `native_mmvq_il_pf_kernel`; `mmvq_il_parity`: only IQ4_XS
+fails (upstream's, above); GDN `tc->tc PASS h=aea57e39`; first logits of the 71,792-token prompt byte-identical to 0.1.98 at the same
+split and slot count (`87501485`), the same answer. SSD tier on the layer split: a 71,855-token conversation written at the stop in 7.8 s
+(1,726 MiB, HDD), found after a restart, read back in 10.2 s, the reply after 12.2 s against 29.6 s cold, the same answer. Server suite: 3,976
+passed, 15 failed, all upstream's tests (12 send a stub that is not a picture, 3 test Windows paths on Linux). Speed against 0.1.98 (one
+start each, `auto` split): 64K 25.42 against 26.14 s, 172K 61.3 against 63.4 s, decode 5,625 against 5,729 ms per 512 tokens.
+`pgrep -x strata` does not find the engine (its main thread is named `strata-host`); scripts must look for the command line.
+
+**The layer split is fixed at 23 now.** The cards run with more SMs than before (56 and 56 until 2026-12-30; 60 and 70 on 2027-01-02),
+and `auto` moved from 25 to 23 (2026-12-30, 58 and 60 SMs: 64K 25.0-25.2 s, 172K 58.6-58.8 s) and then to 19 with them. 19 is slower here than 23 on every number (the README's settings table).
+
+**No new setting for this box:** of 125 new switches only `STRATA_WIN_LONG_CHUNK` (Windows) is not tied to another model family or card.
+Could be adapted to our build, all behind Qwen4's `STRATA_Q4_LITE` today: #12533 (after a rejected draft the attention index key is
+restored; changes answers), #12649 (another agent's parked conversation with the same long system prompt is not replaced), #12801 (a cache
+for side requests), #11822 / #11823 (the SSD tier keeps the older copy until the longer one is written, and checks the free space on every
+write).
+
+**GPUDirect Storage: works on these cards, not used.** With a shim that registers the video memory, `nvidia-fs` read 51 GiB from the NVMe
+drive straight into GPUs 0 and 1 without an error, at most 1.79 GB/s (64 KiB a read, 32 threads); the usual way, drive to RAM to card, gives
+1.83 GB/s. The drive's PCIe link is the limit for both (it runs at Gen2 x4, the drive and the port support Gen3). All experts of this model
+are in RAM already, and RAM to card is ~10 GB/s. It could help only a model that does not fit in RAM.
+
 Upstream 0.2.46 (`60ae5d102`, engine 0.1.98), 2026-12-30; 472 commits (0.2.45-0.2.46), merge `037ab04ce`. Most of it is Hy4.1-Flash,
 the desktop app, AMD, Metal, Intel Arc and sm_120 work. Four conflict blocks, all in the first patch's files: upstream now deletes an
 SSD entry only after a successful read and keeps an entry that RAM refused (`conversation_spill.hpp`, taken, for all of a split's stage
@@ -41,8 +72,8 @@ files), and it opens the tier under a new condition (`generate.cpp`, taken witho
 `arch_defaults_test` too now); sm_75 SASS 3,352 of 4,047 kernels identical to 0.1.96; `mmvq_il_parity`: only IQ4_XS fails (upstream's,
 above); GDN `tc->tc PASS h=aea57e39`. First logits of the 71,792-token prompt (CPU share 0, swaps off, the same layer boundary):
 **not** identical to 0.1.96 (`21c09748` -> `ecce62c0`; KL 0.0054, the same top token, the 32-token answers differ in their last word),
-the same again on a second start; no default switch we found explains it, so an upstream kernel change is the likely cause and this is
-the new reference. The server suite was stopped at 21 % without a
+the same again on a second start. Later the same day the logits turned out to depend on the number of expert cache slots, and the two
+engines did not hold the same number, so this is not evidence of a kernel change. The server suite was stopped at 21 % without a
 failure: the fork changes no server file.
 
 **One new default is slower here:** the automatic layer split now takes the boundary that holds the most experts
